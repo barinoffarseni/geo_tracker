@@ -1,0 +1,13 @@
+{$SITE_ADDRESS:localhost} {
+    root * /var/www/html
+    encode gzip zstd
+
+    handle /health {
+        respond 200
+    }
+
+    handle {
+        try_files {path} {path}/ /index.html?{query}
+        file_server
+    }
+}

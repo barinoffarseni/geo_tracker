@@ -1,0 +1,25 @@
+services:
+#   node:
+#     image: node:26-alpine3.24
+#     container_name: geo-tracker-node
+#     volumes:
+#       - .:/app
+#     working_dir: /app
+#     expose:
+#       - '3000'
+  caddy:
+    image: caddy:2.11.9-alpine
+    container_name: geo-tracker-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    volumes:
+      - ./docker/caddy/data:/data
+      - ./docker/caddy/config:/config
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - ./client:/var/www/html
+    # depends_on:
+    #   - node
