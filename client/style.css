@@ -139,6 +139,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 .gen input:focus { outline: none; border-color: rgba(46, 230, 166, 0.6); }
+.gen[hidden] { display: none; }
 
 .status {
   display: flex;
@@ -242,6 +243,8 @@ body {
   color: #ff9c9c;
 }
 .bar button.danger:not(:disabled):hover { background: rgba(255, 107, 107, 0.26); }
+.bar button.btn-gen { display: inline-flex; align-items: center; gap: 6px; }
+.bar button.btn-gen svg { width: 16px; height: 16px; flex: 0 0 auto; }
 .follow {
   display: flex;
   align-items: center;
@@ -385,20 +388,28 @@ body {
     top: calc(8px + env(safe-area-inset-top));
     left: 8px;
     width: calc(100vw - 16px);
-    padding: 12px 13px 10px;
-    border-radius: 17px;
-  }
-  .stats { gap: 8px 12px; margin-top: 11px; }
-  .stat .v { font-size: 19px; }
-  .bar {
-    bottom: calc(8px + env(safe-area-inset-bottom));
-    width: calc(100vw - 16px);
-    padding: 7px;
-    gap: 6px;
+    padding: 10px 12px 9px;
     border-radius: 16px;
+  }
+  .stats { gap: 6px 12px; margin-top: 9px; }
+  .stat .v { font-size: 18px; }
+  .gen { gap: 5px 8px; margin-top: 8px; }
+  .bar {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    transform: none;
+    width: auto;
+    max-width: none;
+    border-radius: 18px 18px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+    gap: 6px;
   }
   .bar button { padding: 9px 11px; font-size: 13px; flex: 1 1 auto; }
   .follow { flex: 1 1 auto; justify-content: center; padding: 4px 6px; }
-  .history { bottom: calc(122px + env(safe-area-inset-bottom)); max-height: 50vh; }
-  .maplibregl-ctrl-bottom-right { bottom: 102px; }   /* атрибуция видна над нижней панелью */
+  .history { bottom: calc(106px + env(safe-area-inset-bottom)); max-height: 50vh; }
+  .maplibregl-ctrl-bottom-right { bottom: calc(102px + env(safe-area-inset-bottom)); }   /* атрибуция видна над нижней панелью */
 }
