@@ -14,8 +14,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Geo Tracker">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css"
+        integrity="sha256-qx5w1Z7EBGW65+cDDaLzzPKBM/1QLmK9WY7vut/XpzI=" crossorigin="">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -26,8 +26,9 @@
       <img src="icons/icon-192.png" alt="" width="32" height="32">
       <div class="brand-text">
         <strong>Geo Tracker</strong>
-        <span>пишет трек, пока окно открыто</span>
+        <span>пишет путь, пока окно открыто</span>
       </div>
+      <button id="btnStyle" class="style-btn" type="button" title="Сменить стиль карты">Стиль</button>
     </div>
 
     <div class="stats">
@@ -39,7 +40,7 @@
 
     <div class="meta">Точек: <b id="points">0</b> · Точность: <b id="acc">—</b></div>
 
-    <div class="gen" title="Сколько времени и метров заложить в кнопку «Сгенерировать трек»: маршрут строится по улицам, темп (пеший / вело / авто) определяется длиной и временем">
+    <div class="gen" title="Сколько времени и метров заложить в кнопку «Сгенерировать путь»: маршрут строится по улицам, темп (пеший / вело / авто) определяется длиной и временем">
       <span class="gen-title">Генерация</span>
       <label>мин <input id="genTimeMin" type="number" min="0" max="600" step="1" value="5" inputmode="numeric"></label>
       <label>сек <input id="genTimeSec" type="number" min="0" max="59" step="1" value="0" inputmode="numeric"></label>
@@ -52,7 +53,7 @@
   <footer class="bar">
     <button id="btnStart" class="primary" type="button">▶ Старт</button>
     <button id="btnStop" class="danger" type="button" disabled>■ Стоп</button>
-    <button id="btnDemo" type="button" title="Проложить маршрут по улицам и проехать его">✦ Сгенерировать трек</button>
+    <button id="btnDemo" type="button" title="Проложить маршрут по улицам и проехать его">✦ Сгенерировать путь</button>
     <button id="btnHistory" type="button">История <span class="badge" id="histCount">0</span></button>
     <button id="btnExport" type="button">GPX</button>
     <button id="btnReset" type="button">Сброс</button>
@@ -68,8 +69,8 @@
     <ul class="hist-list" id="histList"></ul>
   </section>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"
+          integrity="sha256-6ZgdNFWrBbxJPxG37BYUjURFM1ci3B9I7/uKvM+Jbbk=" crossorigin=""></script>
   <script>
   (() => {
     'use strict';
@@ -92,6 +93,14 @@
       GEN_MIN_LEN: 20,
       GEN_MAX_LEN: 100000,
       MAX_HISTORY: 50,
+      STYLE_KEY: 'geo_tracker_style_v1',
+      STYLES: [
+        { id: 'liberty', name: 'Классическая' },
+        { id: 'bright', name: 'Светлая' },
+        { id: 'fiord', name: 'Тёмно-синяя' },
+        { id: 'dark', name: 'Тёмная' },
+        { id: 'positron', name: 'Минимальная' },
+      ],
     };
 
     const $ = (id) => document.getElementById(id);
@@ -108,12 +117,14 @@
     };
 
     let map = null;
-    let polyline = null;
+    let mapReady = false;
     let marker = null;
-    let accCircle = null;
     let demoTimer = null;
     let saveTimer = null;
     let lastPanAt = 0;
+    let lastRouteReqAt = 0;
+    let initialFitDone = false;
+    const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 
     // ---------- утилиты ----------
     const distM = (a, b) => {
@@ -190,68 +201,175 @@
       $('btnDemo').disabled = state.running;
     }
 
+    // ---------- карта: MapLibre GL + OpenFreeMap (бесплатно, без ключа и лимитов) ----------
+    let mapErrorMsg = '';
+
+    function mapFail(msg) {
+      mapErrorMsg = msg;
+      setStatus(msg, 'warn');
+    }
+
     function initMap() {
-      if (!window.L) {
-        setStatus('Карта не загрузилась (CDN Leaflet недоступен) — трекер работает без карты.', 'warn');
+      if (!window.maplibregl) {
+        mapFail('Карта не загрузилась (CDN MapLibre недоступен) — приложение работает без карты.');
         return;
       }
-      map = L.map('map', { zoomControl: false }).setView(CFG.DEFAULT_VIEW, CFG.DEFAULT_ZOOM);
+      // MapLibre рисует только через WebGL: без него карты не будет, но приложение должно работать
+      try {
+        const probe = document.createElement('canvas');
+        if (!probe.getContext('webgl2') && !probe.getContext('webgl')) {
+          throw new Error('WebGL недоступен в этом браузере');
+        }
+        map = new maplibregl.Map({
+          container: 'map',
+          style: styleUrl(),
+          center: [CFG.DEFAULT_VIEW[1], CFG.DEFAULT_VIEW[0]],
+          zoom: CFG.DEFAULT_ZOOM,
+          attributionControl: false,
+        });
+      } catch (e) {
+        console.warn('Карта не запустилась', e);
+        map = null;
+        mapReady = false;
+        document.getElementById('map').innerHTML = '';
+        mapFail('Карта не запустилась (' + (e && e.message ? e.message : e) + ') — приложение работает без карты.');
+        return;
+      }
+      map.addControl(new maplibregl.AttributionControl({
+        compact: false,
+        customAttribution: 'маршруты OSRM · ' +
+          '<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">исправить карту</a>',
+      }), 'bottom-right');
 
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
-      }).addTo(map);
+      map.on('style.load', () => {
+        addTrackLayers();
+        if (!marker) {
+          const el = document.createElement('div');
+          el.className = 'gps-icon';
+          el.innerHTML = '<div class="gps-dot"></div>';
+          el.style.display = 'none';
+          marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+            .setLngLat([CFG.DEFAULT_VIEW[1], CFG.DEFAULT_VIEW[0]])
+            .addTo(map);
+        }
 
-      polyline = L.polyline([], {
-        color: '#2ee6a6', weight: 5, opacity: 0.95, lineJoin: 'round', lineCap: 'round',
-      }).addTo(map);
-
-      const icon = L.divIcon({
-        className: 'gps-icon',
-        html: '<div class="gps-dot"></div>',
-        iconSize: [20, 20],
-        iconAnchor: [10, 10],
+        mapReady = true;
+        if (mapErrorMsg) {
+          mapErrorMsg = '';
+          setStatus('Карта загрузилась. Нажмите «Старт» для записи GPS-пути или «Сгенерировать путь» для демо.', '');
+        }
+        renderTrack();
+        if (!initialFitDone) {
+          initialFitDone = true;
+          if (state.points.length > 1) fitVisible();
+          else if (state.points.length === 1) jumpToPoint(state.points[0].lat, state.points[0].lng, 16);
+        }
       });
-      marker = L.marker(CFG.DEFAULT_VIEW, { icon, interactive: false, keyboard: false, zIndexOffset: 1000 });
-      accCircle = L.circle(CFG.DEFAULT_VIEW, {
-        radius: 0, color: '#2ee6a6', weight: 1, opacity: 0.5,
-        fillColor: '#2ee6a6', fillOpacity: 0.08, interactive: false,
+
+      map.on('error', (e) => {
+        console.warn('Ошибка карты', e && e.error);
+        if (!mapReady) mapFail('Карта OpenFreeMap не загрузилась (tiles.openfreemap.org недоступен) — приложение работает без карты.');
       });
     }
 
-    function renderTrack() {
-      if (!map) return;
-      const pts = state.points;
-      polyline.setLatLngs(pts.map((p) => [p.lat, p.lng]));
+    function jumpToPoint(lat, lng, zoom) {
+      if (!mapReady) return;
+      map.jumpTo({ center: [lng, lat], zoom });
+    }
 
+    function addTrackLayers() {
+      if (!map || map.getSource('track')) return;
+      map.addSource('track', { type: 'geojson', data: EMPTY_FC });
+      map.addLayer({
+        id: 'track-line', type: 'line', source: 'track',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#2ee6a6', 'line-width': 5, 'line-opacity': 0.95 },
+      });
+      map.addSource('acc', { type: 'geojson', data: EMPTY_FC });
+      map.addLayer({
+        id: 'acc-fill', type: 'fill', source: 'acc',
+        paint: { 'fill-color': '#2ee6a6', 'fill-opacity': 0.08 },
+      });
+      map.addLayer({
+        id: 'acc-outline', type: 'line', source: 'acc',
+        paint: { 'line-color': '#2ee6a6', 'line-width': 1, 'line-opacity': 0.5 },
+      });
+    }
+
+    // ---------- стили карты (OpenFreeMap) ----------
+    function styleIndex() {
+      let id = CFG.STYLES[0].id;
+      try { id = localStorage.getItem(CFG.STYLE_KEY) || id; } catch (e) { /* ок */ }
+      const i = CFG.STYLES.findIndex((s) => s.id === id);
+      return i >= 0 ? i : 0;
+    }
+
+    function styleUrl() {
+      return 'https://tiles.openfreemap.org/styles/' + CFG.STYLES[styleIndex()].id;
+    }
+
+    function cycleStyle() {
+      if (!map) return;
+      const st = CFG.STYLES[(styleIndex() + 1) % CFG.STYLES.length];
+      try { localStorage.setItem(CFG.STYLE_KEY, st.id); } catch (e) { /* ок */ }
+      $('btnStyle').title = 'Стиль карты: ' + st.name + ' (клик — следующий)';
+      map.setStyle('https://tiles.openfreemap.org/styles/' + st.id);
+      setStatus(`Стиль карты: ${st.name}`, '');
+    }
+
+    // круг радиусом radiusM метров вокруг точки в виде GeoJSON-полигона
+    function circleGeo(lat, lng, radiusM) {
+      const rad = Math.PI / 180, R = 6371000, n = 48;
+      const ring = [];
+      for (let i = 0; i <= n; i++) {
+        const b = (i / n) * Math.PI * 2;
+        const dLat = (Math.cos(b) * radiusM) / R;
+        const dLng = (Math.sin(b) * radiusM) / (R * Math.cos(lat * rad));
+        ring.push([lng + dLng / rad, lat + dLat / rad]);
+      }
+      return { type: 'Feature', geometry: { type: 'Polygon', coordinates: [ring] } };
+    }
+
+    function renderTrack() {
+      if (!mapReady) return;
+      const pts = state.points;
+      map.getSource('track').setData(pts.length >= 2
+        ? { type: 'Feature', geometry: { type: 'LineString', coordinates: pts.map((p) => [p.lng, p.lat]) } }
+        : EMPTY_FC);
+
+      const el = marker.getElement();
       if (!pts.length) {
-        if (map.hasLayer(marker)) map.removeLayer(marker);
-        if (map.hasLayer(accCircle)) map.removeLayer(accCircle);
+        map.getSource('acc').setData(EMPTY_FC);
+        el.style.display = 'none';
         return;
       }
 
       const last = pts[pts.length - 1];
-      const ll = [last.lat, last.lng];
-      marker.setLatLng(ll);
-      if (!map.hasLayer(marker)) marker.addTo(map);
-      accCircle.setLatLng(ll);
-      accCircle.setRadius(last.acc || 0);
-      if (!map.hasLayer(accCircle)) accCircle.addTo(map);
+      el.style.display = '';
+      marker.setLngLat([last.lng, last.lat]);
+      map.getSource('acc').setData(last.acc > 0 ? circleGeo(last.lat, last.lng, last.acc) : EMPTY_FC);
 
       if (state.follow && Date.now() - lastPanAt > 120) {
         lastPanAt = Date.now();
-        map.panTo(ll, { animate: true, duration: 0.35 });
+        map.easeTo({ center: [last.lng, last.lat], duration: 350 });
       }
     }
 
     // fitBounds с учётом HUD и нижней панели, чтобы маршрут не прятался под ними
-    function fitVisible(poly) {
-      if (!map || !poly || !poly.getBounds().isValid()) return;
+    function fitVisible() {
+      if (!mapReady || state.points.length < 2) return;
+      let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+      for (const p of state.points) {
+        if (p.lat < minLat) minLat = p.lat;
+        if (p.lat > maxLat) maxLat = p.lat;
+        if (p.lng < minLng) minLng = p.lng;
+        if (p.lng > maxLng) maxLng = p.lng;
+      }
       const hud = document.querySelector('.hud').getBoundingClientRect();
-      const opts = window.innerWidth <= 560
-        ? { paddingTopLeft: L.point(16, Math.round(hud.bottom + 16)), paddingBottomRight: L.point(16, 130), maxZoom: 17, animate: false }
-        : { paddingTopLeft: L.point(Math.round(hud.right + 16), 16), paddingBottomRight: L.point(24, 110), maxZoom: 17, animate: false };
-      map.fitBounds(poly.getBounds(), opts);
+      const padding = window.innerWidth <= 560
+        ? { top: Math.round(hud.bottom + 16), right: 16, bottom: 130, left: 16 }
+        : { top: 16, right: 24, bottom: 110, left: Math.round(hud.right + 16) };
+      map.fitBounds([[minLng, minLat], [maxLng, maxLat]], { padding, maxZoom: 17, duration: 0 });
     }
 
     // ---------- сохранение в localStorage ----------
@@ -296,15 +414,15 @@
         renderTrack();
         updateUI();
         if (map && state.points.length > 1) {
-          fitVisible(polyline);
+          fitVisible();
         } else if (map) {
-          map.setView([state.points[0].lat, state.points[0].lng], 16);
+          jumpToPoint(state.points[0].lat, state.points[0].lng, 16);
         }
-        setStatus(`Восстановлен сохранённый трек: ${state.points.length} точек.`, 'ok');
+        setStatus(`Восстановлен сохранённый путь: ${state.points.length} точек.`, 'ok');
         if (!match) upsertHistory();
         return true;
       } catch (e) {
-        console.warn('Не удалось прочитать сохранённый трек', e);
+        console.warn('Не удалось прочитать сохранённый путь', e);
         return false;
       }
     }
@@ -459,7 +577,7 @@
       scheduleSave();
       renderHistory();
       if (map && state.points.length > 1) {
-        fitVisible(polyline);
+        fitVisible();
       }
       $('historyPanel').hidden = true;
       setStatus(`Открыт путь: ${t.points.length} точек, ${fmtDist(trackStats(t).dist)}.`, 'ok');
@@ -487,7 +605,7 @@
     // ---------- добавление точки ----------
     function addPoint(p) {
       state.points.push(p);
-      if (state.points.length === 1 && map) map.setView([p.lat, p.lng], 16);
+      if (state.points.length === 1) jumpToPoint(p.lat, p.lng, 16);
       renderTrack();
       updateUI();
       scheduleSave();
@@ -548,7 +666,7 @@
       }
       state.mode = 'gps';
       state.running = true;
-      setStatus(state.points.length ? 'Продолжаем трек…' : 'Запрашиваем доступ к геолокации…');
+      setStatus(state.points.length ? 'Продолжаем путь…' : 'Запрашиваем доступ к геолокации…');
       state.watchId = navigator.geolocation.watchPosition(onPos, onPosError, {
         enableHighAccuracy: true,
         maximumAge: 2000,
@@ -586,10 +704,10 @@
       updateUI();
       try { localStorage.removeItem(CFG.KEY); } catch (e) { /* ок */ }
       renderHistory();
-      setStatus('Текущий трек очищен. Пройденные пути остались в истории.', '');
+      setStatus('Текущий путь очищен. Пройденные пути остались в истории.', '');
     }
 
-    // ---------- генерация трека ----------
+    // ---------- генерация пути ----------
     function angleDelta(from, to) {
       return Math.atan2(Math.sin(to - from), Math.cos(to - from));
     }
@@ -613,6 +731,10 @@
     async function osrmRoute(base, a, b) {
       const url = `${base}/route/v1/driving/${a.lng.toFixed(6)},${a.lat.toFixed(6)};` +
         `${b.lng.toFixed(6)},${b.lat.toFixed(6)}?overview=full&geometries=geojson&steps=false&alternatives=false`;
+      // политика FOSSGIS: не чаще 1 запроса в секунду
+      const wait = lastRouteReqAt + 1100 - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      lastRouteReqAt = Date.now();
       const ctrl = new AbortController();
       const timeout = setTimeout(() => ctrl.abort(), 6000);
       try {
@@ -635,8 +757,8 @@
       const base = ROUTERS[profile];
       let radius = target * 0.55;          // стартовое расстояние по прямой до финиша
       let best = null;
-      const deadline = Date.now() + 8000;
-      for (let attempt = 0; attempt < 4 && Date.now() < deadline; attempt++) {
+      const deadline = Date.now() + 11000;
+      for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt++) {
         const dest = offsetM(start, Math.random() * Math.PI * 2, radius);
         const route = await osrmRoute(base, start, dest).catch(() => null);
         if (!route) continue;
@@ -769,10 +891,10 @@
           updateUI();
           saveNow();
           if (map && state.points.length > 1) {
-            fitVisible(polyline);
+            fitVisible();
           }
-          const tail = fallback ? 'условный путь' : 'по улицам';
-          setStatus(`Трек сгенерирован (${tail}): ${state.points.length} точек, ${fmtDist(totalDist())}.`, fallback ? 'warn' : 'ok');
+          const tail = fallback ? 'условно' : 'по улицам';
+          setStatus(`Путь сгенерирован (${tail}): ${state.points.length} точек, ${fmtDist(totalDist())}.`, fallback ? 'warn' : 'ok');
         }
       };
       tick();
@@ -783,7 +905,7 @@
     // ---------- экспорт GPX ----------
     function exportGPX() {
       if (!state.points.length) {
-        setStatus('Нет трека для экспорта.', 'warn');
+        setStatus('Нет пути для экспорта.', 'warn');
         return;
       }
       const iso = (ts) => new Date(ts).toISOString();
@@ -806,7 +928,7 @@ ${trkpts}
       const a = document.createElement('a');
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
       a.href = url;
-      a.download = `geotrack-${stamp}.gpx`;
+      a.download = `geo-path-${stamp}.gpx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -829,6 +951,8 @@ ${trkpts}
       $('chkFollow').addEventListener('change', (e) => { state.follow = e.target.checked; });
 
       $('btnHistory').addEventListener('click', () => toggleHistory());
+      $('btnStyle').addEventListener('click', cycleStyle);
+      $('btnStyle').title = 'Стиль карты: ' + CFG.STYLES[styleIndex()].name + ' (клик — следующий)';
       $('histClose').addEventListener('click', () => toggleHistory(false));
       $('histList').addEventListener('click', onHistoryClick);
       const onGenChange = () => {
@@ -848,8 +972,10 @@ ${trkpts}
         setStatus('Открыто как file://. Если геолокация не сработает — запустите: python3 -m http.server 8000 и откройте http://localhost:8000', 'warn');
       } else if (!window.isSecureContext) {
         setStatus('Нужен HTTPS или http://localhost — иначе браузер не даст геолокацию.', 'err');
+      } else if (mapErrorMsg) {
+        setStatus(mapErrorMsg, 'warn');
       } else if (!restored) {
-        setStatus('Нажмите «Старт» для записи GPS-трека или «Сгенерировать трек» для демо.', '');
+        setStatus('Нажмите «Старт» для записи GPS-пути или «Сгенерировать путь» для демо.', '');
       }
     }
 

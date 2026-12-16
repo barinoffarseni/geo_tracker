@@ -1,7 +1,7 @@
 {
   "name": "Geo Tracker",
   "short_name": "Geo Tracker",
-  "description": "Запись пройденного пути и генерация трека",
+  "description": "Запись пройденного пути и генерация маршрутов",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
