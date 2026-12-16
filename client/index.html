@@ -39,10 +39,11 @@
 
     <div class="meta">Точек: <b id="points">0</b> · Точность: <b id="acc">—</b></div>
 
-    <div class="gen" title="Сколько точек и метров генерировать кнопкой «Сгенерировать трек»">
+    <div class="gen" title="Сколько времени и метров заложить в кнопку «Сгенерировать трек»: маршрут строится по улицам, темп (пеший / вело / авто) определяется длиной и временем">
       <span class="gen-title">Генерация</span>
-      <label>точек <input id="genPoints" type="number" min="5" max="2000" step="5" value="80" inputmode="numeric"></label>
-      <label>длина, м <input id="genLen" type="number" min="10" max="100000" step="10" value="320" inputmode="numeric"></label>
+      <label>мин <input id="genTimeMin" type="number" min="0" max="600" step="1" value="5" inputmode="numeric"></label>
+      <label>сек <input id="genTimeSec" type="number" min="0" max="59" step="1" value="0" inputmode="numeric"></label>
+      <label>длина, м <input id="genLen" type="number" min="20" max="100000" step="10" value="400" inputmode="numeric"></label>
     </div>
 
     <div class="status" id="status">Загрузка…</div>
@@ -51,7 +52,7 @@
   <footer class="bar">
     <button id="btnStart" class="primary" type="button">▶ Старт</button>
     <button id="btnStop" class="danger" type="button" disabled>■ Стоп</button>
-    <button id="btnDemo" type="button" title="Сгенерировать синтетический маршрут рядом с текущей позицией">✦ Сгенерировать трек</button>
+    <button id="btnDemo" type="button" title="Проложить маршрут по улицам и проехать его">✦ Сгенерировать трек</button>
     <button id="btnHistory" type="button">История <span class="badge" id="histCount">0</span></button>
     <button id="btnExport" type="button">GPX</button>
     <button id="btnReset" type="button">Сброс</button>
@@ -81,11 +82,15 @@
       MAX_SPEED: 70,           // м/с — «телепорты» отбрасываем
       DEFAULT_VIEW: [55.7558, 37.6173],
       DEFAULT_ZOOM: 12,
-      GEN_POINTS: 80,          // значения по умолчанию для генератора
-      GEN_LEN_M: 320,
-      GEN_MIN_POINTS: 5,
-      GEN_MAX_POINTS: 2000,
-      DEMO_DT_MS: 1500,
+      GEN_TIME_MIN: 5,         // значения по умолчанию для генератора: 5 мин 0 с
+      GEN_TIME_SEC: 0,
+      GEN_LEN_M: 400,
+      GEN_MAX_TIME_MIN: 600,
+      GEN_MAX_TIME_SEC: 59,
+      GEN_MIN_TOTAL_SEC: 1,
+      GEN_MAX_TOTAL_SEC: 36000,
+      GEN_MIN_LEN: 20,
+      GEN_MAX_LEN: 100000,
       MAX_HISTORY: 50,
     };
 
@@ -131,6 +136,13 @@
       return h
         ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
         : `${m}:${String(sec).padStart(2, '0')}`;
+    }
+
+    function fmtDur(sec) {
+      const m = Math.floor(sec / 60), s = sec % 60;
+      if (m && s) return `${m} мин ${s} с`;
+      if (m) return `${m} мин`;
+      return `${s} с`;
     }
 
     function totalDist() {
@@ -232,6 +244,16 @@
       }
     }
 
+    // fitBounds с учётом HUD и нижней панели, чтобы маршрут не прятался под ними
+    function fitVisible(poly) {
+      if (!map || !poly || !poly.getBounds().isValid()) return;
+      const hud = document.querySelector('.hud').getBoundingClientRect();
+      const opts = window.innerWidth <= 560
+        ? { paddingTopLeft: L.point(16, Math.round(hud.bottom + 16)), paddingBottomRight: L.point(16, 130), maxZoom: 17, animate: false }
+        : { paddingTopLeft: L.point(Math.round(hud.right + 16), 16), paddingBottomRight: L.point(24, 110), maxZoom: 17, animate: false };
+      map.fitBounds(poly.getBounds(), opts);
+    }
+
     // ---------- сохранение в localStorage ----------
     function scheduleSave() {
       clearTimeout(saveTimer);
@@ -241,6 +263,16 @@
         } catch (e) { /* приватный режим / переполнение — не критично */ }
         upsertHistory();
       }, 400);
+    }
+
+    // немедленное сохранение (конец записи/генерации, уход со страницы)
+    function saveNow() {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      try {
+        localStorage.setItem(CFG.KEY, JSON.stringify({ points: state.points }));
+      } catch (e) { /* ок */ }
+      upsertHistory();
     }
 
     function loadSaved() {
@@ -264,7 +296,7 @@
         renderTrack();
         updateUI();
         if (map && state.points.length > 1) {
-          map.fitBounds(polyline.getBounds(), { padding: [70, 70], maxZoom: 17 });
+          fitVisible(polyline);
         } else if (map) {
           map.setView([state.points[0].lat, state.points[0].lng], 16);
         }
@@ -284,24 +316,35 @@
     }
 
     function genParams() {
+      let timeMin = clampInt($('genTimeMin').value, 0, CFG.GEN_MAX_TIME_MIN, CFG.GEN_TIME_MIN);
+      let timeSec = clampInt($('genTimeSec').value, 0, CFG.GEN_MAX_TIME_SEC, CFG.GEN_TIME_SEC);
+      let totalSec = timeMin * 60 + timeSec;
+      if (totalSec < CFG.GEN_MIN_TOTAL_SEC) { timeSec = CFG.GEN_MIN_TOTAL_SEC; totalSec = timeSec; }
+      if (totalSec > CFG.GEN_MAX_TOTAL_SEC) { timeMin = CFG.GEN_MAX_TIME_MIN; timeSec = 0; totalSec = CFG.GEN_MAX_TOTAL_SEC; }
       return {
-        count: clampInt($('genPoints').value, CFG.GEN_MIN_POINTS, CFG.GEN_MAX_POINTS, CFG.GEN_POINTS),
-        length: clampInt($('genLen').value, 10, 100000, CFG.GEN_LEN_M),
+        timeMin,
+        timeSec,
+        totalSec,
+        length: clampInt($('genLen').value, CFG.GEN_MIN_LEN, CFG.GEN_MAX_LEN, CFG.GEN_LEN_M),
       };
     }
 
     function loadSettings() {
       try {
         const s = JSON.parse(localStorage.getItem(CFG.SETTINGS_KEY) || '{}');
-        $('genPoints').value = clampInt(s.points, CFG.GEN_MIN_POINTS, CFG.GEN_MAX_POINTS, CFG.GEN_POINTS);
-        $('genLen').value = clampInt(s.len, 10, 100000, CFG.GEN_LEN_M);
+        // старая схема хранила только минуты в s.time
+        const legacyMin = s.min === undefined && s.time !== undefined ? s.time : s.min;
+        $('genTimeMin').value = clampInt(legacyMin, 0, CFG.GEN_MAX_TIME_MIN, CFG.GEN_TIME_MIN);
+        $('genTimeSec').value = clampInt(s.sec, 0, CFG.GEN_MAX_TIME_SEC, CFG.GEN_TIME_SEC);
+        $('genLen').value = clampInt(s.len, CFG.GEN_MIN_LEN, CFG.GEN_MAX_LEN, CFG.GEN_LEN_M);
       } catch (e) { /* значения по умолчанию уже в разметке */ }
     }
 
     function saveSettings() {
       try {
         localStorage.setItem(CFG.SETTINGS_KEY, JSON.stringify({
-          points: $('genPoints').value,
+          min: $('genTimeMin').value,
+          sec: $('genTimeSec').value,
           len: $('genLen').value,
         }));
       } catch (e) { /* ок */ }
@@ -416,15 +459,13 @@
       scheduleSave();
       renderHistory();
       if (map && state.points.length > 1) {
-        map.fitBounds(polyline.getBounds(), { padding: [70, 70], maxZoom: 17 });
+        fitVisible(polyline);
       }
       $('historyPanel').hidden = true;
       setStatus(`Открыт путь: ${t.points.length} точек, ${fmtDist(trackStats(t).dist)}.`, 'ok');
     }
 
     function deleteHistoryTrack(id) {
-      const idx = state.history.findIndex((x) => x.id === id);
-      if (idx < 0) return;
       if (state.trackId === id) {
         // удаляем путь, который сейчас открыт на карте
         if (state.running) stopTracking();
@@ -435,6 +476,8 @@
         updateUI();
         try { localStorage.removeItem(CFG.KEY); } catch (e) { /* ок */ }
       }
+      const idx = state.history.findIndex((x) => x.id === id);
+      if (idx < 0) return;
       state.history.splice(idx, 1);
       saveHistory();
       renderHistory();
@@ -532,7 +575,7 @@
       } else if (wasRunning) {
         setStatus('Запись остановлена.', '');
       }
-      scheduleSave();
+      saveNow();
     }
 
     function resetTrack() {
@@ -546,44 +589,131 @@
       setStatus('Текущий трек очищен. Пройденные пути остались в истории.', '');
     }
 
-    // ---------- генерация демо-трека ----------
+    // ---------- генерация трека ----------
     function angleDelta(from, to) {
       return Math.atan2(Math.sin(to - from), Math.cos(to - from));
     }
 
-    function makeDemoPath(start, count, lengthM) {
+    // пеший / вело / авто — по темпу длина / время
+    const ROUTERS = {
+      foot: 'https://routing.openstreetmap.de/routed-foot',
+      bike: 'https://routing.openstreetmap.de/routed-bike',
+      car: 'https://routing.openstreetmap.de/routed-car',
+    };
+    const PROFILE_NAMES = { foot: 'пеший', bike: 'велосипедный', car: 'автомобильный' };
+
+    function offsetM(start, bearing, dist) {
+      const rad = Math.PI / 180;
+      const dLat = (Math.cos(bearing) * dist) / 6371000;
+      const dLng = (Math.sin(bearing) * dist) / (6371000 * Math.cos(start.lat * rad));
+      return { lat: start.lat + dLat / rad, lng: start.lng + dLng / rad };
+    }
+
+    // маршрут по улицам: OSRM (FOSSGIS, бесплатно, без ключа)
+    async function osrmRoute(base, a, b) {
+      const url = `${base}/route/v1/driving/${a.lng.toFixed(6)},${a.lat.toFixed(6)};` +
+        `${b.lng.toFixed(6)},${b.lat.toFixed(6)}?overview=full&geometries=geojson&steps=false&alternatives=false`;
+      const ctrl = new AbortController();
+      const timeout = setTimeout(() => ctrl.abort(), 6000);
+      try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const r = data && data.code === 'Ok' && data.routes && data.routes[0];
+        if (!r || !r.geometry) throw new Error('no route');
+        return {
+          coords: r.geometry.coordinates.map(([lng, lat]) => ({ lat, lng })),
+          distance: r.distance,
+        };
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    // подбираем финиш так, чтобы длина маршрута по улицам была ~ target
+    async function findStreetRoute(start, target, profile) {
+      const base = ROUTERS[profile];
+      let radius = target * 0.55;          // стартовое расстояние по прямой до финиша
+      let best = null;
+      const deadline = Date.now() + 8000;
+      for (let attempt = 0; attempt < 4 && Date.now() < deadline; attempt++) {
+        const dest = offsetM(start, Math.random() * Math.PI * 2, radius);
+        const route = await osrmRoute(base, start, dest).catch(() => null);
+        if (!route) continue;
+        if (!best || Math.abs(route.distance - target) < Math.abs(best.distance - target)) best = route;
+        if (Math.abs(route.distance - target) / target <= 0.2) break;
+        radius = Math.min(target * 1.5, Math.max(target * 0.15, radius * (target / route.distance)));
+      }
+      return best;
+    }
+
+    // запасной путь, если сервис маршрутов недоступен (может пересекать дома)
+    function makeDemoPath(start, count, lengthM, totalMs) {
       const R = 111320;
       const pts = [];
       const lat0 = start.lat, lng0 = start.lng;
       let lat = lat0, lng = lng0;
       let heading = Math.random() * Math.PI * 2;
       const t0 = Date.now();
-      const step = lengthM / count;                  // метров на одну точку
-      const maxR = Math.max(25, lengthM * 0.32);     // радиус «прогулки» вокруг старта
+      const step = lengthM / count;
+      const maxR = Math.max(25, lengthM * 0.32);
 
       for (let i = 0; i < count; i++) {
         heading += (Math.random() - 0.5) * (count > 200 ? 0.35 : 0.6);
 
         const dx = (lng - lng0) * R * Math.cos(lat0 * Math.PI / 180);
         const dy = (lat - lat0) * R;
-        const dd = Math.hypot(dx, dy);
-        if (dd > maxR) {
+        if (Math.hypot(dx, dy) > maxR) {
           const back = Math.atan2(-dy, -dx);
           heading += angleDelta(heading, back) * 0.22;
         }
 
         lat += (Math.cos(heading) * step) / R;
         lng += (Math.sin(heading) * step) / (R * Math.cos(lat * Math.PI / 180));
-        pts.push({ lat, lng, acc: 6, ts: t0 + i * CFG.DEMO_DT_MS });
+        pts.push({ lat, lng, acc: 6, ts: t0 + Math.round(totalMs * (i / Math.max(1, count - 1))) });
       }
       return pts;
     }
 
-    function generateDemo() {
+    // раскладываем точки вдоль геометрии маршрута и растягиваем их по времени
+    function sampleRoute(coords, totalMs) {
+      const seg = [];
+      let total = 0;
+      for (let i = 1; i < coords.length; i++) {
+        const d = distM(coords[i - 1], coords[i]);
+        seg.push(d);
+        total += d;
+      }
+      if (total <= 0 || coords.length < 2) return [];
+      const count = Math.max(20, Math.min(400, Math.round(total / 10)));
+      const t0 = Date.now();
+      const out = [];
+      let idx = 0, acc0 = 0;
+      for (let k = 0; k < count; k++) {
+        const frac = k / (count - 1);
+        const target = total * frac;
+        while (idx < seg.length - 1 && acc0 + seg[idx] < target) {
+          acc0 += seg[idx];
+          idx++;
+        }
+        const f = seg[idx] > 0 ? Math.min(1, Math.max(0, (target - acc0) / seg[idx])) : 0;
+        const a = coords[idx], b = coords[idx + 1];
+        out.push({
+          lat: a.lat + (b.lat - a.lat) * f,
+          lng: a.lng + (b.lng - a.lng) * f,
+          acc: 5,
+          ts: t0 + Math.round(totalMs * frac),
+        });
+      }
+      return out;
+    }
+
+    async function generateDemo() {
       if (state.running) stopTracking();
 
-      const { count, length } = genParams();
-      $('genPoints').value = count;
+      const { timeMin, timeSec, totalSec, length } = genParams();
+      $('genTimeMin').value = timeMin;
+      $('genTimeSec').value = timeSec;
       $('genLen').value = length;
       saveSettings();
 
@@ -603,13 +733,30 @@
       renderTrack();
       updateUI();
 
-      const pts = makeDemoPath(start, count, length);
+      const totalMs = totalSec * 1000;
+      const speed = length / totalSec;                 // м/с
+      const profile = speed <= 2.3 ? 'foot' : speed <= 7 ? 'bike' : 'car';
+
       state.mode = 'demo';
       state.running = true;
       updateUI();
-      setStatus(`Генерация трека: ${count} точек, ~${fmtDist(length)}…`, 'ok');
+      setStatus(`Ищем маршрут по улицам (${PROFILE_NAMES[profile]}, ~${fmtDist(length)} за ${fmtDur(totalSec)})…`, 'ok');
 
-      const replay = Math.max(4, Math.min(45, Math.round(3600 / count)));
+      const route = await findStreetRoute(start, length, profile).catch(() => null);
+
+      // пока ждали сеть, пользователь мог нажать «Стоп»
+      if (!state.running || state.mode !== 'demo') return;
+
+      let pts = route ? sampleRoute(route.coords, totalMs) : null;
+      let fallback = false;
+      if (!pts || pts.length < 2) {
+        fallback = true;
+        const count = Math.max(20, Math.min(400, Math.round(length / 10)));
+        pts = makeDemoPath(start, count, length, totalMs);
+        setStatus('Сервис маршрутов недоступен — сгенерирован условный путь (может пересекать дома).', 'warn');
+      }
+
+      const replay = Math.max(4, Math.min(60, Math.round(4000 / pts.length)));
       let i = 0;
       const tick = () => {
         if (!state.running || state.mode !== 'demo') return;
@@ -620,11 +767,12 @@
           state.running = false;
           state.mode = null;
           updateUI();
-          scheduleSave();
+          saveNow();
           if (map && state.points.length > 1) {
-            map.fitBounds(polyline.getBounds(), { padding: [70, 70], maxZoom: 17, animate: false });
+            fitVisible(polyline);
           }
-          setStatus(`Трек сгенерирован: ${state.points.length} точек, ${fmtDist(totalDist())}.`, 'ok');
+          const tail = fallback ? 'условный путь' : 'по улицам';
+          setStatus(`Трек сгенерирован (${tail}): ${state.points.length} точек, ${fmtDist(totalDist())}.`, fallback ? 'warn' : 'ok');
         }
       };
       tick();
@@ -684,12 +832,14 @@ ${trkpts}
       $('histClose').addEventListener('click', () => toggleHistory(false));
       $('histList').addEventListener('click', onHistoryClick);
       const onGenChange = () => {
-        const { count, length } = genParams();
-        $('genPoints').value = count;
+        const { timeMin, timeSec, length } = genParams();
+        $('genTimeMin').value = timeMin;
+        $('genTimeSec').value = timeSec;
         $('genLen').value = length;
         saveSettings();
       };
-      $('genPoints').addEventListener('change', onGenChange);
+      $('genTimeMin').addEventListener('change', onGenChange);
+      $('genTimeSec').addEventListener('change', onGenChange);
       $('genLen').addEventListener('change', onGenChange);
 
       updateUI();
@@ -708,6 +858,10 @@ ${trkpts}
         e.preventDefault();
         e.returnValue = '';
       }
+    });
+
+    window.addEventListener('pagehide', () => {
+      if (state.points.length > 1) saveNow();
     });
 
     init();
