@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Geo Tracker</title>
   <meta name="description" content="Geo Tracker — запись и генерация пройденного пути">
-  <meta name="theme-color" content="#0a1628">
+  <meta name="theme-color" content="#f8f4f0">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="64x64" href="icons/favicon-64.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Geo Tracker">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css"
         integrity="sha256-qx5w1Z7EBGW65+cDDaLzzPKBM/1QLmK9WY7vut/XpzI=" crossorigin="">
@@ -248,6 +248,7 @@
 
       map.on('style.load', () => {
         addTrackLayers();
+        syncMapTheme();
         if (!marker) {
           const el = document.createElement('div');
           el.className = 'gps-icon';
@@ -280,6 +281,20 @@
     function jumpToPoint(lat, lng, zoom) {
       if (!mapReady) return;
       map.jumpTo({ center: [lng, lat], zoom });
+    }
+
+    // цвет фона под картой = фон текущего стиля карты (нет тёмной полосы по краям)
+    function syncMapTheme() {
+      try {
+        const st = map.getStyle();
+        const bg = st && st.layers && st.layers.find((l) => l.type === 'background');
+        const color = bg && bg.paint && bg.paint['background-color'];
+        if (typeof color === 'string') {
+          document.documentElement.style.setProperty('--map-bg', color);
+          const meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', color);
+        }
+      } catch (e) { /* ок */ }
     }
 
     function addTrackLayers() {

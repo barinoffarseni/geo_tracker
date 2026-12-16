@@ -1,5 +1,6 @@
 :root {
   --bg: #0a1628;
+  --map-bg: #f8f4f0;
   --panel: rgba(9, 19, 34, 0.82);
   --border: rgba(255, 255, 255, 0.12);
   --text: #eef6f4;
@@ -10,11 +11,16 @@
 }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
+html, body {
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  overscroll-behavior: none;
+}
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
-  background: var(--bg);
+  background: var(--map-bg);
   color: var(--text);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
@@ -23,11 +29,12 @@ body {
 #map {
   position: fixed;
   inset: 0;
+  height: 100dvh;
   z-index: 0;
-  background: var(--bg);
+  background: var(--map-bg);
 }
 .maplibregl-map {
-  background: var(--bg);
+  background: var(--map-bg);
   font: inherit;
 }
 .maplibregl-ctrl-attrib {
