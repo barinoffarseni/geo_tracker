@@ -38,6 +38,13 @@
     </div>
 
     <div class="meta">Точек: <b id="points">0</b> · Точность: <b id="acc">—</b></div>
+
+    <div class="gen" title="Сколько точек и метров генерировать кнопкой «Сгенерировать трек»">
+      <span class="gen-title">Генерация</span>
+      <label>точек <input id="genPoints" type="number" min="5" max="2000" step="5" value="80" inputmode="numeric"></label>
+      <label>длина, м <input id="genLen" type="number" min="10" max="100000" step="10" value="320" inputmode="numeric"></label>
+    </div>
+
     <div class="status" id="status">Загрузка…</div>
   </section>
 
@@ -45,10 +52,20 @@
     <button id="btnStart" class="primary" type="button">▶ Старт</button>
     <button id="btnStop" class="danger" type="button" disabled>■ Стоп</button>
     <button id="btnDemo" type="button" title="Сгенерировать синтетический маршрут рядом с текущей позицией">✦ Сгенерировать трек</button>
+    <button id="btnHistory" type="button">История <span class="badge" id="histCount">0</span></button>
     <button id="btnExport" type="button">GPX</button>
     <button id="btnReset" type="button">Сброс</button>
     <label class="follow"><input type="checkbox" id="chkFollow" checked> следить</label>
   </footer>
+
+  <section class="history" id="historyPanel" hidden>
+    <header class="hist-head">
+      <strong>История путей</strong>
+      <button id="histClose" type="button" aria-label="Закрыть">✕</button>
+    </header>
+    <div class="hist-empty" id="histEmpty">Пока нет пройденных путей.</div>
+    <ul class="hist-list" id="histList"></ul>
+  </section>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
@@ -58,20 +75,26 @@
 
     const CFG = {
       KEY: 'geo_tracker_v1',
+      HIST_KEY: 'geo_tracker_history_v1',
+      SETTINGS_KEY: 'geo_tracker_settings_v1',
       MAX_ACC: 100,            // м — точки с худшей точностью отбрасываем
       MAX_SPEED: 70,           // м/с — «телепорты» отбрасываем
       DEFAULT_VIEW: [55.7558, 37.6173],
       DEFAULT_ZOOM: 12,
-      DEMO_POINTS: 80,
-      DEMO_STEP_M: 4,
+      GEN_POINTS: 80,          // значения по умолчанию для генератора
+      GEN_LEN_M: 320,
+      GEN_MIN_POINTS: 5,
+      GEN_MAX_POINTS: 2000,
       DEMO_DT_MS: 1500,
-      DEMO_REPLAY_MS: 45,
+      MAX_HISTORY: 50,
     };
 
     const $ = (id) => document.getElementById(id);
 
     const state = {
       points: [],
+      history: [],             // сохранённые пути
+      trackId: null,           // id текущего пути в истории
       running: false,
       mode: null,              // 'gps' | 'demo' | null
       watchId: null,
@@ -85,6 +108,7 @@
     let accCircle = null;
     let demoTimer = null;
     let saveTimer = null;
+    let lastPanAt = 0;
 
     // ---------- утилиты ----------
     const distM = (a, b) => {
@@ -202,7 +226,10 @@
       accCircle.setRadius(last.acc || 0);
       if (!map.hasLayer(accCircle)) accCircle.addTo(map);
 
-      if (state.follow) map.panTo(ll, { animate: true, duration: 0.35 });
+      if (state.follow && Date.now() - lastPanAt > 120) {
+        lastPanAt = Date.now();
+        map.panTo(ll, { animate: true, duration: 0.35 });
+      }
     }
 
     // ---------- сохранение в localStorage ----------
@@ -212,6 +239,7 @@
         try {
           localStorage.setItem(CFG.KEY, JSON.stringify({ points: state.points }));
         } catch (e) { /* приватный режим / переполнение — не критично */ }
+        upsertHistory();
       }, 400);
     }
 
@@ -231,6 +259,8 @@
             ts: p.ts,
           }));
         if (!state.points.length) return false;
+        const match = state.history.find((t) => t.startedAt === state.points[0].ts);
+        state.trackId = match ? match.id : null;
         renderTrack();
         updateUI();
         if (map && state.points.length > 1) {
@@ -239,11 +269,176 @@
           map.setView([state.points[0].lat, state.points[0].lng], 16);
         }
         setStatus(`Восстановлен сохранённый трек: ${state.points.length} точек.`, 'ok');
+        if (!match) upsertHistory();
         return true;
       } catch (e) {
         console.warn('Не удалось прочитать сохранённый трек', e);
         return false;
       }
+    }
+
+    // ---------- настройки генерации ----------
+    function clampInt(v, min, max, fallback) {
+      const n = Math.round(Number(v));
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+    }
+
+    function genParams() {
+      return {
+        count: clampInt($('genPoints').value, CFG.GEN_MIN_POINTS, CFG.GEN_MAX_POINTS, CFG.GEN_POINTS),
+        length: clampInt($('genLen').value, 10, 100000, CFG.GEN_LEN_M),
+      };
+    }
+
+    function loadSettings() {
+      try {
+        const s = JSON.parse(localStorage.getItem(CFG.SETTINGS_KEY) || '{}');
+        $('genPoints').value = clampInt(s.points, CFG.GEN_MIN_POINTS, CFG.GEN_MAX_POINTS, CFG.GEN_POINTS);
+        $('genLen').value = clampInt(s.len, 10, 100000, CFG.GEN_LEN_M);
+      } catch (e) { /* значения по умолчанию уже в разметке */ }
+    }
+
+    function saveSettings() {
+      try {
+        localStorage.setItem(CFG.SETTINGS_KEY, JSON.stringify({
+          points: $('genPoints').value,
+          len: $('genLen').value,
+        }));
+      } catch (e) { /* ок */ }
+    }
+
+    // ---------- история путей ----------
+    function isValidTrack(t) {
+      return !!t && typeof t.id === 'string' && Array.isArray(t.points) &&
+        t.points.length > 1 &&
+        t.points.every((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Number.isFinite(p.ts));
+    }
+
+    function loadHistory() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(CFG.HIST_KEY) || '[]');
+        state.history = Array.isArray(arr) ? arr.filter(isValidTrack) : [];
+      } catch (e) {
+        state.history = [];
+      }
+      renderHistory();
+    }
+
+    function saveHistory() {
+      try {
+        localStorage.setItem(CFG.HIST_KEY, JSON.stringify(state.history));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function trackStats(t) {
+      let d = 0;
+      for (let i = 1; i < t.points.length; i++) d += distM(t.points[i - 1], t.points[i]);
+      return {
+        dist: d,
+        dur: Math.max(0, t.points[t.points.length - 1].ts - t.points[0].ts),
+      };
+    }
+
+    function fmtDate(ts) {
+      const d = new Date(ts);
+      const p = (n) => String(n).padStart(2, '0');
+      return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+
+    // текущий путь зеркалится в историю: одна запись на trackId, без дублей
+    function upsertHistory() {
+      const pts = state.points;
+      if (pts.length < 2) return;
+      if (!state.trackId) {
+        state.trackId = String(pts[0].ts) + '-' + Math.random().toString(36).slice(2, 7);
+      }
+      const entry = {
+        id: state.trackId,
+        startedAt: pts[0].ts,
+        endedAt: pts[pts.length - 1].ts,
+        points: pts.map((p) => ({ lat: p.lat, lng: p.lng, acc: p.acc, ts: p.ts })),
+      };
+      const idx = state.history.findIndex((t) => t.id === state.trackId);
+      if (idx >= 0) state.history.splice(idx, 1);
+      state.history.unshift(entry);
+      while (state.history.length > CFG.MAX_HISTORY) state.history.pop();
+      while (!saveHistory() && state.history.length > 2) state.history.pop();  // не влезли — жертвуем старыми
+      renderHistory();
+    }
+
+    function renderHistory() {
+      const list = $('histList');
+      $('histCount').textContent = state.history.length;
+      $('histEmpty').hidden = state.history.length > 0;
+      list.innerHTML = state.history.map((t) => {
+        const s = trackStats(t);
+        const active = t.id === state.trackId;
+        return `<li class="hist-item${active ? ' active' : ''}" data-id="${t.id}">
+          <div class="hist-info">
+            <b>${fmtDate(t.startedAt)}${active ? ' · текущий' : ''}</b>
+            <span>${fmtDist(s.dist)} · ${fmtTime(s.dur)} · ${t.points.length} точек</span>
+          </div>
+          <div class="hist-actions">
+            <button type="button" data-act="open">Открыть</button>
+            <button type="button" class="del" data-act="del" aria-label="Удалить">✕</button>
+          </div>
+        </li>`;
+      }).join('');
+    }
+
+    function toggleHistory(show) {
+      const panel = $('historyPanel');
+      panel.hidden = show === undefined ? !panel.hidden : !show;
+      if (!panel.hidden) renderHistory();
+    }
+
+    function onHistoryClick(e) {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const li = btn.closest('.hist-item');
+      const id = li && li.dataset.id;
+      if (!id) return;
+      if (btn.dataset.act === 'open') openHistoryTrack(id);
+      if (btn.dataset.act === 'del') deleteHistoryTrack(id);
+    }
+
+    function openHistoryTrack(id) {
+      const t = state.history.find((x) => x.id === id);
+      if (!t) return;
+      if (state.running) stopTracking();
+      state.trackId = t.id;
+      state.points = t.points.map((p) => ({ lat: p.lat, lng: p.lng, acc: p.acc, ts: p.ts }));
+      renderTrack();
+      updateUI();
+      scheduleSave();
+      renderHistory();
+      if (map && state.points.length > 1) {
+        map.fitBounds(polyline.getBounds(), { padding: [70, 70], maxZoom: 17 });
+      }
+      $('historyPanel').hidden = true;
+      setStatus(`Открыт путь: ${t.points.length} точек, ${fmtDist(trackStats(t).dist)}.`, 'ok');
+    }
+
+    function deleteHistoryTrack(id) {
+      const idx = state.history.findIndex((x) => x.id === id);
+      if (idx < 0) return;
+      if (state.trackId === id) {
+        // удаляем путь, который сейчас открыт на карте
+        if (state.running) stopTracking();
+        clearTimeout(saveTimer);
+        state.points = [];
+        state.trackId = null;
+        renderTrack();
+        updateUI();
+        try { localStorage.removeItem(CFG.KEY); } catch (e) { /* ок */ }
+      }
+      state.history.splice(idx, 1);
+      saveHistory();
+      renderHistory();
+      setStatus('Путь удалён из истории.', '');
     }
 
     // ---------- добавление точки ----------
@@ -343,10 +538,12 @@
     function resetTrack() {
       stopTracking();
       state.points = [];
+      state.trackId = null;
       renderTrack();
       updateUI();
       try { localStorage.removeItem(CFG.KEY); } catch (e) { /* ок */ }
-      setStatus('Трек очищен.', '');
+      renderHistory();
+      setStatus('Текущий трек очищен. Пройденные пути остались в истории.', '');
     }
 
     // ---------- генерация демо-трека ----------
@@ -354,27 +551,29 @@
       return Math.atan2(Math.sin(to - from), Math.cos(to - from));
     }
 
-    function makeDemoPath(start) {
+    function makeDemoPath(start, count, lengthM) {
       const R = 111320;
       const pts = [];
       const lat0 = start.lat, lng0 = start.lng;
       let lat = lat0, lng = lng0;
       let heading = Math.random() * Math.PI * 2;
       const t0 = Date.now();
+      const step = lengthM / count;                  // метров на одну точку
+      const maxR = Math.max(25, lengthM * 0.32);     // радиус «прогулки» вокруг старта
 
-      for (let i = 0; i < CFG.DEMO_POINTS; i++) {
-        heading += (Math.random() - 0.5) * 0.6;
+      for (let i = 0; i < count; i++) {
+        heading += (Math.random() - 0.5) * (count > 200 ? 0.35 : 0.6);
 
         const dx = (lng - lng0) * R * Math.cos(lat0 * Math.PI / 180);
         const dy = (lat - lat0) * R;
         const dd = Math.hypot(dx, dy);
-        if (dd > 220) {
+        if (dd > maxR) {
           const back = Math.atan2(-dy, -dx);
           heading += angleDelta(heading, back) * 0.22;
         }
 
-        lat += (Math.cos(heading) * CFG.DEMO_STEP_M) / R;
-        lng += (Math.sin(heading) * CFG.DEMO_STEP_M) / (R * Math.cos(lat * Math.PI / 180));
+        lat += (Math.cos(heading) * step) / R;
+        lng += (Math.sin(heading) * step) / (R * Math.cos(lat * Math.PI / 180));
         pts.push({ lat, lng, acc: 6, ts: t0 + i * CFG.DEMO_DT_MS });
       }
       return pts;
@@ -382,6 +581,11 @@
 
     function generateDemo() {
       if (state.running) stopTracking();
+
+      const { count, length } = genParams();
+      $('genPoints').value = count;
+      $('genLen').value = length;
+      saveSettings();
 
       let start;
       if (state.points.length) {
@@ -393,12 +597,19 @@
         start = { lat: CFG.DEFAULT_VIEW[0], lng: CFG.DEFAULT_VIEW[1] };
       }
 
-      const pts = makeDemoPath(start);
+      // каждый сгенерированный путь — отдельная запись в истории
+      state.points = [];
+      state.trackId = null;
+      renderTrack();
+      updateUI();
+
+      const pts = makeDemoPath(start, count, length);
       state.mode = 'demo';
       state.running = true;
       updateUI();
-      setStatus('Генерация трека…', 'ok');
+      setStatus(`Генерация трека: ${count} точек, ~${fmtDist(length)}…`, 'ok');
 
+      const replay = Math.max(4, Math.min(45, Math.round(3600 / count)));
       let i = 0;
       const tick = () => {
         if (!state.running || state.mode !== 'demo') return;
@@ -410,11 +621,14 @@
           state.mode = null;
           updateUI();
           scheduleSave();
+          if (map && state.points.length > 1) {
+            map.fitBounds(polyline.getBounds(), { padding: [70, 70], maxZoom: 17, animate: false });
+          }
           setStatus(`Трек сгенерирован: ${state.points.length} точек, ${fmtDist(totalDist())}.`, 'ok');
         }
       };
       tick();
-      demoTimer = setInterval(tick, CFG.DEMO_REPLAY_MS);
+      demoTimer = setInterval(tick, replay);
       state.timer = setInterval(updateUI, 500);
     }
 
@@ -455,7 +669,9 @@ ${trkpts}
     // ---------- инициализация ----------
     function init() {
       initMap();
+      loadHistory();
       const restored = loadSaved();
+      loadSettings();
 
       $('btnStart').addEventListener('click', startTracking);
       $('btnStop').addEventListener('click', stopTracking);
@@ -463,6 +679,18 @@ ${trkpts}
       $('btnReset').addEventListener('click', resetTrack);
       $('btnExport').addEventListener('click', exportGPX);
       $('chkFollow').addEventListener('change', (e) => { state.follow = e.target.checked; });
+
+      $('btnHistory').addEventListener('click', () => toggleHistory());
+      $('histClose').addEventListener('click', () => toggleHistory(false));
+      $('histList').addEventListener('click', onHistoryClick);
+      const onGenChange = () => {
+        const { count, length } = genParams();
+        $('genPoints').value = count;
+        $('genLen').value = length;
+        saveSettings();
+      };
+      $('genPoints').addEventListener('change', onGenChange);
+      $('genLen').addEventListener('change', onGenChange);
 
       updateUI();
 
