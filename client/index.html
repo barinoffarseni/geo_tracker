@@ -48,6 +48,11 @@
     </div>
 
     <div class="status" id="status">Загрузка…</div>
+
+    <div class="ios-hint" id="iosHint" hidden>
+      <span>На iPhone: кнопка «Поделиться» → «На экран „Домой“» — сайт появится на домашнем экране как приложение.</span>
+      <button id="iosHintClose" type="button" aria-label="Скрыть подсказку">✕</button>
+    </div>
   </section>
 
   <footer class="bar">
@@ -936,6 +941,31 @@ ${trkpts}
       setStatus('GPX-файл сформирован.', 'ok');
     }
 
+    // ---------- подсказка «на экран Домой» для iPhone ----------
+    const IOS_HINT_KEY = 'geo_tracker_ios_hint_v1';
+
+    function isIosDevice() {
+      const ua = navigator.userAgent || '';
+      if (/iPad|iPhone|iPod/.test(ua)) return true;
+      // iPadOS 13+ представляется как Mac, но с тач-экраном
+      return /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+    }
+
+    function isStandalone() {
+      return window.navigator.standalone === true ||
+        !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    }
+
+    function initIosHint() {
+      if (!isIosDevice() || isStandalone()) return;
+      try { if (localStorage.getItem(IOS_HINT_KEY)) return; } catch (e) { /* ок */ }
+      $('iosHint').hidden = false;
+      $('iosHintClose').addEventListener('click', () => {
+        $('iosHint').hidden = true;
+        try { localStorage.setItem(IOS_HINT_KEY, '1'); } catch (e) { /* ок */ }
+      });
+    }
+
     // ---------- инициализация ----------
     function init() {
       initMap();
@@ -966,6 +996,7 @@ ${trkpts}
       $('genTimeSec').addEventListener('change', onGenChange);
       $('genLen').addEventListener('change', onGenChange);
 
+      initIosHint();
       updateUI();
 
       if (location.protocol === 'file:') {

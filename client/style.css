@@ -163,6 +163,34 @@ body {
 .status.warn { color: #ffd27a; }
 .status.err { color: var(--danger); }
 
+.ios-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(46, 230, 166, 0.35);
+  background: rgba(46, 230, 166, 0.08);
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text);
+}
+.ios-hint[hidden] { display: none; }
+.ios-hint button {
+  appearance: none;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  margin-left: auto;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.ios-hint button:hover { color: var(--text); }
+
 .bar {
   position: fixed;
   z-index: 1000;
