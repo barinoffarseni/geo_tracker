@@ -2,6 +2,15 @@
     root * /var/www/html
     encode gzip zstd
 
+    # журнал запросов (JSON) -> docker/caddy/data/logs/access.log
+    log {
+        output file /data/logs/access.log {
+            roll_size 10MiB
+            roll_keep 5
+        }
+        format json
+    }
+
     handle /health {
         respond 200
     }

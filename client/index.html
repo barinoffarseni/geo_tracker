@@ -97,6 +97,8 @@
       GEN_MAX_TOTAL_SEC: 36000,
       GEN_MIN_LEN: 20,
       GEN_MAX_LEN: 100000,
+      GEN_DAILY_LIMIT: 30,       // сколько генераций в день разрешать в одном браузере
+      GEN_DAILY_KEY: 'geo_tracker_gen_daily_v1',
       MAX_HISTORY: 50,
       STYLE_KEY: 'geo_tracker_style_v1',
       STYLES: [
@@ -850,16 +852,40 @@
       return out;
     }
 
+    // дневной лимит генераций в этом браузере (защита от случайного/скриптового перебора)
+    function genDailyState() {
+      const today = new Date().toLocaleDateString('sv-SE');   // YYYY-MM-DD по местному времени
+      try {
+        const d = JSON.parse(localStorage.getItem(CFG.GEN_DAILY_KEY) || 'null');
+        if (d && d.day === today && Number.isFinite(d.count)) return { day: today, count: d.count };
+      } catch (e) { /* ок */ }
+      return { day: today, count: 0 };
+    }
+
+    function genDailyBump() {
+      const d = genDailyState();
+      d.count += 1;
+      try { localStorage.setItem(CFG.GEN_DAILY_KEY, JSON.stringify(d)); } catch (e) { /* ок */ }
+      return d.count;
+    }
+
     // «Сгенерировать маршрут»: первое нажатие открывает настройки, второе — запускает генерацию
     function onGenerateClick() {
       if (state.running) return;
+      const used = genDailyState().count;
+      if (used >= CFG.GEN_DAILY_LIMIT) {
+        $('genPanel').hidden = true;
+        setStatus(`Дневной лимит генераций (${CFG.GEN_DAILY_LIMIT}) на сегодня исчерпан — попробуйте завтра.`, 'warn');
+        return;
+      }
       const panel = $('genPanel');
       if (panel.hidden) {
         panel.hidden = false;
-        setStatus('Настройте время и длину и нажмите «Сгенерировать маршрут» ещё раз.', '');
+        setStatus(`Настройте время и длину и нажмите «Сгенерировать маршрут» ещё раз. Сегодня: ${used} из ${CFG.GEN_DAILY_LIMIT}.`, '');
         return;
       }
       panel.hidden = true;
+      genDailyBump();
       generateDemo();
     }
 
