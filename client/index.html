@@ -121,6 +121,8 @@
       watchId: null,
       timer: null,
       follow: true,
+      me: null,                // моя геопозиция (пока не идёт запись)
+      locating: false,
     };
 
     let map = null;
@@ -316,6 +318,21 @@
         id: 'acc-outline', type: 'line', source: 'acc',
         paint: { 'line-color': '#2ee6a6', 'line-width': 1, 'line-opacity': 0.5 },
       });
+      // «вы здесь» (синяя точка с кругом точности) — пока нет записанного пути
+      map.addSource('me', { type: 'geojson', data: EMPTY_FC });
+      map.addSource('me-acc', { type: 'geojson', data: EMPTY_FC });
+      map.addLayer({
+        id: 'me-acc-fill', type: 'fill', source: 'me-acc',
+        paint: { 'fill-color': '#3b82f6', 'fill-opacity': 0.08 },
+      });
+      map.addLayer({
+        id: 'me-acc-outline', type: 'line', source: 'me-acc',
+        paint: { 'line-color': '#3b82f6', 'line-width': 1, 'line-opacity': 0.45 },
+      });
+      map.addLayer({
+        id: 'me-dot', type: 'circle', source: 'me',
+        paint: { 'circle-radius': 7, 'circle-color': '#3b82f6', 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2.5 },
+      });
     }
 
     // ---------- стили карты (OpenFreeMap) ----------
@@ -352,6 +369,46 @@
       return { type: 'Feature', geometry: { type: 'Polygon', coordinates: [ring] } };
     }
 
+    // «вы здесь»: синяя точка + круг точности (видна, пока нет записанного пути)
+    function renderMe(center) {
+      if (!mapReady) return;
+      const src = map.getSource('me'), acc = map.getSource('me-acc');
+      if (!src || !acc) return;
+      const m = state.me;
+      if (!m || state.points.length) {
+        src.setData(EMPTY_FC);
+        acc.setData(EMPTY_FC);
+        return;
+      }
+      src.setData({ type: 'Feature', geometry: { type: 'Point', coordinates: [m.lng, m.lat] } });
+      acc.setData(m.acc > 0 ? circleGeo(m.lat, m.lng, Math.min(m.acc, 3000)) : EMPTY_FC);
+      if (center) {
+        lastPanAt = Date.now();
+        map.easeTo({ center: [m.lng, m.lat], zoom: 15, duration: 600 });
+      }
+    }
+
+    // при открытии сайта сразу определяем, где пользователь
+    function locateMe() {
+      if (state.me || state.locating) return;
+      if (!window.isSecureContext || !navigator.geolocation) return;
+      state.locating = true;
+      navigator.geolocation.getCurrentPosition((pos) => {
+        state.locating = false;
+        const c = pos.coords;
+        state.me = { lat: c.latitude, lng: c.longitude, acc: c.accuracy || 0 };
+        renderMe(true);
+        if (!state.running && !state.points.length) {
+          setStatus(`Вы здесь · точность ±${Math.round(state.me.acc)} м`, 'ok');
+        }
+      }, (err) => {
+        state.locating = false;
+        if (err && err.code === 1 && !state.running && !state.points.length) {
+          setStatus('Геолокация не разрешена — разрешите доступ к местоположению в настройках сайта и обновите страницу.', 'warn');
+        }
+      }, { enableHighAccuracy: true, maximumAge: 60000, timeout: 15000 });
+    }
+
     function renderTrack() {
       if (!mapReady) return;
       const pts = state.points;
@@ -363,6 +420,7 @@
       if (!pts.length) {
         map.getSource('acc').setData(EMPTY_FC);
         el.style.display = 'none';
+        renderMe();
         return;
       }
 
@@ -370,6 +428,7 @@
       el.style.display = '';
       marker.setLngLat([last.lng, last.lat]);
       map.getSource('acc').setData(last.acc > 0 ? circleGeo(last.lat, last.lng, last.acc) : EMPTY_FC);
+      renderMe();
 
       if (state.follow && Date.now() - lastPanAt > 120) {
         lastPanAt = Date.now();
@@ -1062,6 +1121,12 @@ ${trkpts}
         setStatus(mapErrorMsg, 'warn');
       } else if (!restored) {
         setStatus('Нажмите «Старт» для записи GPS-пути или «Сгенерировать маршрут» для демо.', '');
+      }
+
+      // сразу определяем местоположение; если браузер требует касание — повторим на первом тапе
+      if (window.isSecureContext && navigator.geolocation) {
+        setTimeout(locateMe, 400);
+        document.addEventListener('pointerdown', locateMe, { once: true });
       }
     }
 
